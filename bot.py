@@ -62,6 +62,7 @@ if os.environ.get("COOKIES_B64") and not os.path.exists(COOKIES):
         log.exception("bad COOKIES_B64")
 
 MAX_UP = int(os.environ.get("MAX_UPLOAD_MB", "49")) * 1024 * 1024
+ALLOWED_IDS = {int(x) for x in re.findall(r"\d+", os.environ.get("ALLOWED_IDS", ""))}
 DL_TIMEOUT = int(os.environ.get("DL_TIMEOUT", "420"))
 INFO_TIMEOUT = int(os.environ.get("INFO_TIMEOUT", "45"))
 PORT = int(os.environ.get("PORT", "8080"))
@@ -91,6 +92,7 @@ MSGS = {
         "• لينك مش شغال أو مقفول؟ هقولك السبب بصراحة.\n"
         "/cookies لو يوتيوب أو تيك توك رفضوا الطلب من السيرفر."
     ),
+    "denied": "البوت ده خاص ومش متاح للاستخدام العام.",
     "no_link": "مفيش لينك في الرسالة. ابعت اللينك لوحده وأنا أجهّزلك التفاصيل.",
     "many_links": "لينك واحد بس في المرة عشان ألحق أجهّز التفاصيل بسرعة.",
     "fetching": "🔎 بجيب تفاصيل الفيديو...",
@@ -801,10 +803,25 @@ def deliver(chat_id, token: str, idx: int, status_id=None, reply_to=None):
         cleanup(outdir)
 
 
+def allowed(user_id, chat_id=None) -> bool:
+    """Only the owner may use the bot. Fails closed if ALLOWED_IDS is unset."""
+    if user_id is not None and int(user_id) in ALLOWED_IDS:
+        return True
+    log.warning("denied user_id=%s chat=%s", user_id, chat_id)
+    if chat_id is not None:
+        try:
+            say(chat_id, MSGS["denied"])
+        except Exception:
+            pass
+    return False
+
+
 def handle_callback(cb: dict):
     data = cb.get("data") or ""
     msg = cb.get("message") or {}
     chat_id = (msg.get("chat") or {}).get("id")
+    if not allowed((cb.get("from") or {}).get("id"), chat_id):
+        return
     message_id = msg.get("message_id")
     tg("answerCallbackQuery", callback_query_id=cb.get("id"))
     parts = data.split("|")
@@ -853,7 +870,10 @@ def handle_update(update: dict):
     chat_id = (msg.get("chat") or {}).get("id")
     if chat_id is None:
         return
-    if (msg.get("from") or {}).get("is_bot"):
+    sender = msg.get("from") or {}
+    if sender.get("is_bot"):
+        return
+    if not allowed(sender.get("id"), chat_id):
         return
 
     doc = msg.get("document")
@@ -904,8 +924,8 @@ def handle_update(update: dict):
 # --------------------------------------------------------------------------- #
 # Health endpoint + keep-alive + janitor
 # --------------------------------------------------------------------------- #
-INGEST_TOKEN = os.environ.get("INGEST_TOKEN", "a7f3c9e1d4b6c0f5")
-INGEST_PATH = "/ingest/" + INGEST_TOKEN
+INGEST_TOKEN = os.environ.get("INGEST_TOKEN", "").strip()
+INGEST_PATH = ("/ingest/" + INGEST_TOKEN) if INGEST_TOKEN else None
 
 
 def cookie_status():
@@ -955,13 +975,13 @@ class Health(BaseHTTPRequestHandler):
         return urllib.parse.urlparse(self.path).path.rstrip("/")
 
     def do_GET(self):
-        if self._path() == INGEST_PATH:
+        if INGEST_PATH and self._path() == INGEST_PATH:
             self._send(200, json.dumps(cookie_status()), "application/json")
             return
         self._send(200, "ok")
 
     def do_POST(self):
-        if self._path() != INGEST_PATH:
+        if not INGEST_PATH or self._path() != INGEST_PATH:
             self._send(404, "no")
             return
         try:
@@ -1037,7 +1057,8 @@ def run_bot():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     threading.Thread(target=keep_alive_loop, daemon=True).start()
     threading.Thread(target=janitor_loop, daemon=True).start()
-    log.info("health endpoint on :%d", PORT)
+    log.info("health endpoint on :%d | allowed ids: %s | ingest: %s",
+             PORT, sorted(ALLOWED_IDS) or "NONE (bot closed)", "on" if INGEST_PATH else "off")
 
     tg("deleteWebhook", drop_pending_updates="false")
     me = tg("getMe")
