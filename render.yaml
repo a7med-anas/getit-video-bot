@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: vidbot
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: BOT_TOKEN
+        sync: false          # he pastes it in the Render dashboard, never in code
+      - key: KEEP_ALIVE
+        value: "1"
+      - key: DL_TIMEOUT
+        value: "600"
