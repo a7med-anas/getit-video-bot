@@ -105,7 +105,9 @@ MSGS = {
     "gone": "الفيديو مش موجود أو اتحذف أو اللينك غلط.",
     "slow": "التحميل واخد وقت طويل فوقفناه. جرّب تاني أو جرّب جودة أقل.",
     "captcha": "تيك توك رفض الطلب من سيرفر الاستضافة وطلب تحقق بشري. محتاج كوكيز من متصفحك عشان يعدّي.",
-    "youtube_bot": "يوتيوب رفض الطلب من سيرفر الاستضافة (Sign in to confirm you're not a bot). الحل كوكيز: ابعتلي ملف cookies.txt.",
+    "youtube_bot": ("يوتيوب بيرفض السيرفر المجاني (Sign in to confirm you're not a bot).\n"
+                    "الحل مرة واحدة بس: ابعتلي ملف cookies.txt هنا كـ document وأنا أشغّله على طول، "
+                    "وبعدها كل لينكات يوتيوب هتشتغل."),
     "google_photos": (
         "لينكات جوجل فوتوز المشتركة مش مدعومة: الصفحة بتتبني بجافاسكريبت ومحتاجة تسجيل دخول، "
         "وواجهة جوجل الرسمية بتشتغل على مكتبتك أنت بس مش على لينك مشترك."
@@ -151,7 +153,10 @@ def tg_poll(offset: int):
             timeout=70,
         )
         j = r.json()
-        return j.get("result") if j.get("ok") else []
+        if not j.get("ok"):
+            log.warning("poll not ok: %s", j.get("description"))
+            return []
+        return j.get("result") or []
     except Exception as exc:
         log.warning("poll error: %s", exc)
         return None
@@ -917,6 +922,7 @@ def run_bot():
     threading.Thread(target=janitor_loop, daemon=True).start()
     log.info("health endpoint on :%d", PORT)
 
+    tg("deleteWebhook", drop_pending_updates="false")
     me = tg("getMe")
     log.info("bot: %s", (me or {}).get("username") if isinstance(me, dict) else me)
 
