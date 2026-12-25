@@ -951,14 +951,17 @@ class Health(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
         self.end_headers()
 
+    def _path(self):
+        return urllib.parse.urlparse(self.path).path.rstrip("/")
+
     def do_GET(self):
-        if self.path.rstrip("/") == INGEST_PATH:
+        if self._path() == INGEST_PATH:
             self._send(200, json.dumps(cookie_status()), "application/json")
             return
         self._send(200, "ok")
 
     def do_POST(self):
-        if self.path.rstrip("/") != INGEST_PATH:
+        if self._path() != INGEST_PATH:
             self._send(404, "no")
             return
         try:
