@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -973,7 +974,19 @@ class Health(BaseHTTPRequestHandler):
             with open(COOKIES, "w") as fh:
                 fh.write(body if body.endswith("\n") else body + "\n")
             log.info("cookies written: %s", json.dumps(cookie_status()))
-            self._send(200, json.dumps({"ok": True, **cookie_status()}), "application/json")
+            result = {"ok": True, **cookie_status()}
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            test_url = (qs.get("test") or [""])[0]
+            if test_url:
+                try:
+                    tinfo = fetch_info(test_url)
+                    result["test"] = {"ok": True, "title": (tinfo.get("title") or "")[:80],
+                                      "formats": len(tinfo.get("formats") or [])}
+                except DlError as exc:
+                    result["test"] = {"ok": False, "kind": exc.kind}
+                except Exception as exc:
+                    result["test"] = {"ok": False, "kind": "error", "detail": str(exc)[:120]}
+            self._send(200, json.dumps(result), "application/json")
         except Exception:
             self._send(500, "write failed")
 
