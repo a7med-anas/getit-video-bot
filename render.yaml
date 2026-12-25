@@ -7,7 +7,11 @@ services:
     autoDeploy: true
     envVars:
       - key: BOT_TOKEN
-        sync: false          # he pastes it in the Render dashboard, never in code
+        sync: false          # pasted in the Render dashboard, never in code
+      - key: ALLOWED_IDS
+        sync: false          # owner's Telegram user id; the bot fails closed without it
+      - key: INGEST_TOKEN
+        sync: false          # optional; the ingest endpoint is disabled when unset
       - key: KEEP_ALIVE
         value: "1"
       - key: DL_TIMEOUT
