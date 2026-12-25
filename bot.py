@@ -96,6 +96,7 @@ MSGS = {
     "downloading": "⬇️ بنزّل %s",
     "sending": "📤 بجهّز الإرسال...",
     "too_big": "الفيديو أكبر من حد تليجرام (50 ميجا) حتى بأقل جودة، فمش هينفع أبعته هنا.",
+    "no_video": "البوست ده مفيهوش فيديو. ابعت لينك بوست فيه فيديو وأنا أنزّله.",
     "unsupported": "اللينك ده مش مدعوم. جرّب لينك الفيديو نفسه من الموقع (مش الصفحة الرئيسية ولا صفحة الحساب).",
     "private": "الفيديو ده خاص/مقفول، مش متاح للتحميل من غير تسجيل دخول.",
     "login": "الموقع طالب تسجيل دخول عشان ينزّل الفيديو ده. ابعتلي ملف cookies.txt وأنا أستخدمه.",
@@ -208,6 +209,10 @@ def classify(err: str) -> str:
         return "age"
     if "not available in your country" in e or "blocked it in your country" in e:
         return "geo"
+    if ("no video could be found" in e or "no video formats found" in e
+            or "there is no video" in e or "no media found" in e
+            or "this post has no video" in e):
+        return "no_video"
     if "unsupported url" in e or "no suitable extractor" in e:
         return "unsupported"
     if ("404" in e or "not found" in e or "unavailable" in e or "has been removed" in e
@@ -690,7 +695,8 @@ def show_card(chat_id, url: str, status_id=None):
         else:
             say(chat_id, text, markup)
     except DlError as exc:
-        log.info("info error %s for %s", exc.kind, url)
+        log.info("info error %s for %s | %s", exc.kind, url,
+                 (exc.detail or "").strip().splitlines()[-1][:300] if exc.detail else "")
         msg = MSGS.get(exc.kind, MSGS["failed"])
         if status_id:
             edit(chat_id, status_id, msg)
@@ -756,7 +762,8 @@ def do_download(chat_id, token: str, idx: int, status_id=None):
         if status_id:
             tg("deleteMessage", chat_id=chat_id, message_id=status_id)
     except DlError as exc:
-        log.info("download error %s for %s", exc.kind, entry["url"])
+        log.info("download error %s for %s | %s", exc.kind, entry["url"],
+                 (exc.detail or "").strip().splitlines()[-1][:300] if exc.detail else "")
         msg = MSGS.get(exc.kind, MSGS["failed"])
         if status_id:
             edit(chat_id, status_id, msg)
