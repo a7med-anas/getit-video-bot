@@ -617,88 +617,112 @@ def cache_get(token: str):
 
 
 # --------------------------------------------------------------------------- #
-# Cards and buttons
+# Caption + keyboards
 # --------------------------------------------------------------------------- #
-def short_text(text: str, limit: int = 300) -> str:
-    text = (text or "").strip()
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    if len(text) <= limit:
-        return text
-    cut = text[:limit]
-    nl = cut.rfind("\n")
-    if nl > limit * 0.5:
-        cut = cut[:nl]
-    return cut.rstrip() + " …"
+CAPTION_LIMIT = 950
 
 
-def build_card(info: dict, options: list, meta: dict, token: str):
-    title = (info.get("title") or info.get("description") or "فيديو").strip()
-    desc = (info.get("description") or "").strip()
-    if desc == title:
-        desc = ""
-    uploader = info.get("uploader") or info.get("channel") or info.get("uploader_id") or ""
+def clean_text(s: str) -> str:
+    s = (s or "").strip()
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s
 
-    lines = ["🎬 %s" % title]
-    if uploader:
-        lines.append("👤 %s" % uploader)
-    if desc:
-        lines.append("")
-        lines.append(short_text(desc))
-    bits = []
-    if meta.get("duration"):
-        bits.append("⏱ %s" % fmt_time(meta["duration"]))
-    if meta.get("best_height"):
-        bits.append("أعلى جودة %dp" % meta["best_height"])
-    if bits:
-        lines.append("")
-        lines.append(" · ".join(bits))
-    lines.append("")
-    lines.append("اختار الجودة:")
 
-    rows = []
-    for idx, opt in enumerate(options):
-        size = fmt_size(opt["est"])
-        label = ("%s · %s" % (opt["label"], size)) if size else opt["label"]
-        rows.append([{"text": label, "callback_data": "dl|%s|%d" % (token, idx)}])
-    if len(desc) > 300:
+def published_text(info: dict) -> str:
+    title = clean_text(info.get("title"))
+    desc = clean_text(info.get("description"))
+    if not desc:
+        return title
+    if title and not desc.startswith(title):
+        return (title + "\n\n" + desc).strip()
+    return desc
+
+
+def make_caption(info: dict, extra: str = ""):
+    text = published_text(info)
+    if extra:
+        text = (extra + "\n\n" + text).strip()
+    if len(text) <= CAPTION_LIMIT:
+        return text, False
+    return text[:CAPTION_LIMIT - 1].rstrip() + "…", True
+
+
+def settings_markup(token: str, truncated: bool):
+    rows = [[{"text": "⚙️ الجودة", "callback_data": "q|%s" % token}]]
+    if truncated:
         rows.append([{"text": "📄 النص كامل", "callback_data": "tx|%s" % token}])
-    return "\n".join(lines), {"inline_keyboard": rows}
+    return {"inline_keyboard": rows}
+
+
+def quality_markup(token: str, options: list, current: int):
+    rows = []
+    for i, o in enumerate(options):
+        size = fmt_size(o["est"])
+        label = ("✅ " if i == current else "") + o["label"]
+        if size:
+            label += " · " + size
+        rows.append([{"text": label, "callback_data": "dl|%s|%d" % (token, i)}])
+    rows.append([{"text": "↩️ رجوع", "callback_data": "b|%s|%d" % (token, current)}])
+    return {"inline_keyboard": rows}
 
 
 # --------------------------------------------------------------------------- #
 # Jobs
 # --------------------------------------------------------------------------- #
-def send_media(chat_id, path: str, caption: str):
+def send_media(chat_id, path: str, caption: str, markup=None, reply_to=None, audio_only=False):
     info = probe(path)
     size = os.path.getsize(path)
     ext = os.path.splitext(path)[1].lower()
-    is_mp4 = ext in (".mp4", ".m4v", ".mov")
-    if is_mp4 and size <= MAX_UP:
-        data = {"chat_id": chat_id, "caption": caption[:1000], "supports_streaming": "true"}
+    data = {"chat_id": chat_id, "caption": (caption or "")[:1024]}
+    if markup:
+        data["reply_markup"] = json.dumps(markup)
+    if reply_to:
+        data["reply_to_message_id"] = reply_to
+        data["allow_sending_without_reply"] = "true"
+
+    if audio_only or ext in (".mp3", ".m4a", ".ogg", ".opus"):
+        res = tg_upload("sendAudio", "audio", path, data)
+        if res.get("ok"):
+            return True
+        res = tg_upload("sendDocument", "document", path, data)
+        return bool(res.get("ok"))
+
+    if ext in (".mp4", ".m4v", ".mov") and size <= MAX_UP:
+        vdata = dict(data, supports_streaming="true")
         if info.get("duration"):
-            data["duration"] = int(info["duration"])
+            vdata["duration"] = int(info["duration"])
         if info.get("width"):
-            data["width"] = int(info["width"])
+            vdata["width"] = int(info["width"])
         if info.get("height"):
-            data["height"] = int(info["height"])
-        res = tg_upload("sendVideo", "video", path, data)
+            vdata["height"] = int(info["height"])
+        res = tg_upload("sendVideo", "video", path, vdata)
         if res.get("ok"):
             return True
         log.warning("sendVideo failed (%s), falling back to document", res.get("description"))
-    res = tg_upload("sendDocument", "document", path, {"chat_id": chat_id, "caption": caption[:1000]})
+    res = tg_upload("sendDocument", "document", path, data)
     return bool(res.get("ok"))
 
 
-def show_card(chat_id, url: str, status_id=None):
-    """Fetch metadata and show the card. Fast: one yt-dlp -J call, cached."""
+def quality_note(option: dict, info: dict) -> str:
+    bits = []
+    if option["kind"] == "audio":
+        bits.append("🎵 صوت فقط")
+    elif info.get("height"):
+        bits.append("%dp" % info["height"])
+    elif option.get("height"):
+        bits.append("%dp" % option["height"])
+    if info.get("duration"):
+        bits.append(fmt_time(info["duration"]))
+    size = info.get("size") or 0
+    if size:
+        bits.append("%.1f ميجا" % (size / 1048576))
+    return " · ".join(bits)
+
+
+def fetch_and_send(chat_id, url: str, status_id=None, reply_to=None):
+    """One link in: fetch details, download the best quality, send it with its caption."""
     try:
         info, options, meta = details(url)
-        token = cache_put(url, info, options, meta)
-        text, markup = build_card(info, options, meta, token)
-        if status_id:
-            edit(chat_id, status_id, text, markup)
-        else:
-            say(chat_id, text, markup)
     except DlError as exc:
         log.info("info error %s for %s | %s", exc.kind, url,
                  (exc.detail or "").strip().splitlines()[-1][:300] if exc.detail else "")
@@ -707,26 +731,28 @@ def show_card(chat_id, url: str, status_id=None):
             edit(chat_id, status_id, msg)
         else:
             say(chat_id, msg)
+        return
     except Exception:
-        log.error("card crashed:\n%s", traceback.format_exc())
-        if status_id:
-            edit(chat_id, status_id, MSGS["failed"])
-        else:
-            say(chat_id, MSGS["failed"])
+        log.error("details crashed:\n%s", traceback.format_exc())
+        (edit(chat_id, status_id, MSGS["failed"]) if status_id else say(chat_id, MSGS["failed"]))
+        return
+
+    token = cache_put(url, info, options, meta)
+    best = 0 if options and options[0]["kind"] == "video" else 0
+    deliver(chat_id, token, best, status_id, reply_to=reply_to)
 
 
-def do_download(chat_id, token: str, idx: int, status_id=None):
+def deliver(chat_id, token: str, idx: int, status_id=None, reply_to=None):
     entry = cache_get(token)
     if not entry:
-        if status_id:
-            edit(chat_id, status_id, MSGS["expired"])
-        else:
-            say(chat_id, MSGS["expired"])
+        (edit(chat_id, status_id, MSGS["expired"]) if status_id else say(chat_id, MSGS["expired"]))
         return
     options = entry["options"]
+    info = entry["info"]
     if idx >= len(options):
         return
     option = options[idx]
+    entry["current"] = idx
     outdir = os.path.join(WORK, "job_%s_%d_%d" % (token, chat_id, int(time.time() * 1000)))
     os.makedirs(outdir, exist_ok=True)
 
@@ -737,7 +763,7 @@ def do_download(chat_id, token: str, idx: int, status_id=None):
 
     last = [0.0]
 
-    def on_progress(pct: float):
+    def on_progress(pct):
         now = time.time()
         if status_id and now - last[0] > 3:
             last[0] = now
@@ -751,18 +777,14 @@ def do_download(chat_id, token: str, idx: int, status_id=None):
             path = run_download(entry["url"], option, outdir, on_progress)
         if option["kind"] == "video":
             path = fit_limit(path, outdir)
-        info = probe(path)
-        size_mb = os.path.getsize(path) / 1048576
-        title = (entry["info"].get("title") or "").strip()
-        caption = "✅ %s" % (title[:120] if title else "تم")
-        if option["kind"] == "audio":
-            caption = "🎵 %s" % (title[:120] if title else "صوت")
-        caption += "\n%.1f ميجا" % size_mb
-        if info.get("height"):
-            caption += " · %dp" % info["height"]
+        p = probe(path)
+        note = quality_note(option, p)
+        caption, truncated = make_caption(info, note)
+        markup = settings_markup(token, truncated)
         if status_id:
             edit(chat_id, status_id, MSGS["sending"])
-        if not send_media(chat_id, path, caption):
+        if not send_media(chat_id, path, caption, markup, reply_to,
+                          audio_only=(option["kind"] == "audio")):
             say(chat_id, MSGS["failed"])
         if status_id:
             tg("deleteMessage", chat_id=chat_id, message_id=status_id)
@@ -770,16 +792,10 @@ def do_download(chat_id, token: str, idx: int, status_id=None):
         log.info("download error %s for %s | %s", exc.kind, entry["url"],
                  (exc.detail or "").strip().splitlines()[-1][:300] if exc.detail else "")
         msg = MSGS.get(exc.kind, MSGS["failed"])
-        if status_id:
-            edit(chat_id, status_id, msg)
-        else:
-            say(chat_id, msg)
+        (edit(chat_id, status_id, msg) if status_id else say(chat_id, msg))
     except Exception:
-        log.error("download crashed:\n%s", traceback.format_exc())
-        if status_id:
-            edit(chat_id, status_id, MSGS["failed"])
-        else:
-            say(chat_id, MSGS["failed"])
+        log.error("deliver crashed:\n%s", traceback.format_exc())
+        (edit(chat_id, status_id, MSGS["failed"]) if status_id else say(chat_id, MSGS["failed"]))
     finally:
         cleanup(outdir)
 
@@ -789,21 +805,41 @@ def handle_callback(cb: dict):
     msg = cb.get("message") or {}
     chat_id = (msg.get("chat") or {}).get("id")
     message_id = msg.get("message_id")
-    cid = cb.get("id")
-    tg("answerCallbackQuery", callback_query_id=cid)
+    tg("answerCallbackQuery", callback_query_id=cb.get("id"))
     parts = data.split("|")
     if chat_id is None or not parts:
         return
-    if parts[0] == "dl" and len(parts) == 3:
-        do_download(chat_id, parts[1], int(parts[2]), message_id)
-    elif parts[0] == "tx" and len(parts) == 2:
-        entry = cache_get(parts[1])
-        if not entry:
-            say(chat_id, MSGS["expired"])
-            return
-        desc = (entry["info"].get("description") or "").strip()
-        for i in range(0, max(len(desc), 1), 3500):
-            say(chat_id, desc[i:i + 3500] or "—")
+    kind = parts[0]
+    try:
+        if kind == "q" and len(parts) == 2:
+            entry = cache_get(parts[1])
+            if not entry:
+                say(chat_id, MSGS["expired"])
+                return
+            tg("editMessageReplyMarkup", chat_id=chat_id, message_id=message_id,
+               reply_markup=json.dumps(quality_markup(parts[1], entry["options"],
+                                                     entry.get("current", -1))))
+        elif kind == "b" and len(parts) == 3:
+            entry = cache_get(parts[1])
+            if not entry:
+                say(chat_id, MSGS["expired"])
+                return
+            caption, truncated = make_caption(entry["info"], "")
+            tg("editMessageReplyMarkup", chat_id=chat_id, message_id=message_id,
+               reply_markup=json.dumps(settings_markup(parts[1], truncated)))
+        elif kind == "dl" and len(parts) == 3:
+            deliver(chat_id, parts[1], int(parts[2]), None, reply_to=message_id)
+        elif kind == "tx" and len(parts) == 2:
+            entry = cache_get(parts[1])
+            if not entry:
+                say(chat_id, MSGS["expired"])
+                return
+            text = published_text(entry["info"]) or "—"
+            for i in range(0, len(text), 3500):
+                say(chat_id, text[i:i + 3500])
+    except Exception:
+        log.error("callback crashed:\n%s", traceback.format_exc())
+        say(chat_id, MSGS["failed"])
 
 
 def handle_update(update: dict):
@@ -861,7 +897,7 @@ def handle_update(update: dict):
     status = tg("sendMessage", chat_id=chat_id, text=MSGS["fetching"],
                 disable_web_page_preview="true")
     status_id = (status or {}).get("message_id") if isinstance(status, dict) else None
-    show_card(chat_id, url, status_id)
+    fetch_and_send(chat_id, url, status_id)
 
 
 # --------------------------------------------------------------------------- #
