@@ -903,14 +903,79 @@ def handle_update(update: dict):
 # --------------------------------------------------------------------------- #
 # Health endpoint + keep-alive + janitor
 # --------------------------------------------------------------------------- #
+INGEST_TOKEN = os.environ.get("INGEST_TOKEN", "a7f3c9e1d4b6c0f5")
+INGEST_PATH = "/ingest/" + INGEST_TOKEN
+
+
+def cookie_status():
+    if not os.path.exists(COOKIES):
+        return {"present": False}
+    latest = 0
+    lines = 0
+    domains = set()
+    try:
+        with open(COOKIES, "r", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("#") or not line.strip():
+                    continue
+                parts = line.rstrip("\n").split("\t")
+                lines += 1
+                if len(parts) >= 7:
+                    domains.add(parts[0])
+                    try:
+                        latest = max(latest, int(float(parts[4])))
+                    except ValueError:
+                        pass
+    except Exception:
+        return {"present": True, "error": "unreadable"}
+    return {"present": True, "bytes": os.path.getsize(COOKIES), "cookies": lines,
+            "domains": len(domains), "latest_expiry": time.strftime("%Y-%m-%d", time.gmtime(latest)) if latest else None}
+
+
 class Health(BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = b"ok"
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain")
+    def _send(self, code, body, ctype="text/plain"):
+        if isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+        self.end_headers()
+
+    def do_GET(self):
+        if self.path.rstrip("/") == INGEST_PATH:
+            self._send(200, json.dumps(cookie_status()), "application/json")
+            return
+        self._send(200, "ok")
+
+    def do_POST(self):
+        if self.path.rstrip("/") != INGEST_PATH:
+            self._send(404, "no")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(min(length, 4 * 1024 * 1024)).decode("utf-8", "replace")
+        except Exception:
+            self._send(400, "bad")
+            return
+        if "youtube.com" not in body and "google.com" not in body:
+            self._send(400, "not cookies")
+            return
+        try:
+            with open(COOKIES, "w") as fh:
+                fh.write(body if body.endswith("\n") else body + "\n")
+            log.info("cookies written: %s", json.dumps(cookie_status()))
+            self._send(200, json.dumps({"ok": True, **cookie_status()}), "application/json")
+        except Exception:
+            self._send(500, "write failed")
 
     def log_message(self, *args):
         pass
